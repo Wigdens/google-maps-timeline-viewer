@@ -1283,10 +1283,16 @@
                         <button id="summaryBtn" class="icon-btn" title="Show Summary" disabled>
                             <span role="img" aria-label="Summary">📊</span> Summary
                         </button>
-                        <button id="kmlBtn" class="icon-btn" title="Export as KML" disabled>
+                        
+                    </div>
+					<div id="icon-buttons-export">
+						<button id="kmlBtn" class="icon-btn" title="Export as KML" disabled>
                             <span role="img" aria-label="Export">📤</span> Export KML
                         </button>
-                    </div>
+						<button id="exportStopsBtn" class="icon-btn" title="Export Stops to CSV" disabled>
+							<span role="img" aria-label="Export Stops">📍</span> Export Stops
+						</button>
+					</div>
                     <div id="icon-buttons-right"></div>
                 </div>
                 <div id="go-container">
@@ -1346,7 +1352,16 @@
                 <h4>Timezone</h4>
                 <label for="timezone-select">Display times in:</label>
                 <select id="timezone-select"></select>
-                <h4>Distance Units</h4>
+				<!-- New: Time Format -->
+				<h4>Time Format</h4>
+				<label for="time-format-select">Display times in:</label>
+				<select id="time-format-select">
+					<option value="system" selected>System Default</option>
+					<option value="24">24-hour</option>
+					<option value="12">12-hour (AM/PM)</option>
+				</select>				
+                
+				<h4>Distance Units</h4>
                 <label for="distance-unit-select">Display distances in:</label>
                 <select id="distance-unit-select">
                     <option value="km" selected>Kilometers</option>
@@ -1457,7 +1472,9 @@
     let globalMaxDate = null; // Latest date in loaded data
     let displayTimezone = 'default'; // User-selected timezone
     let distanceUnit = 'km'; // User-selected distance unit ('km' or 'mi')
-    let storedDirHandle = null; // For storing last used directory handle
+	let timeFormat = 'system'; // 'system' | '24' | '12'
+    let systemTimeFormat = detectSystemTimeFormat(); // Resolved at startup    
+	let storedDirHandle = null; // For storing last used directory handle
     let locationBias = null; // For biasing autocomplete results
     let lastAreaSearchResults = [];
     let lastAreaSearchMode = 'all';
@@ -1802,11 +1819,63 @@
         return displayTimezone === 'default' ? moment.tz.guess() : displayTimezone;
     }
 
-    function formatTimestamp(timestamp, formatString) {
-        const tz = getSelectedTimezone();
-        return moment(timestamp).tz(tz).format(formatString);
+    function detectSystemTimeFormat() {
+        try {
+            const formatter = new Intl.DateTimeFormat(undefined, {
+                hour: 'numeric',
+                minute: 'numeric'
+            });
+            // Use a fixed time (13:00 UTC) so we can detect 13 vs 1 PM
+            const sample = formatter.format(new Date(Date.UTC(2020, 0, 1, 13, 0, 0)));
+
+            // If the formatted string contains "13", we assume 24-hour clock
+            if (sample.includes('13')) {
+                return '24';
+            }
+            // Otherwise we treat it as 12-hour format
+            return '12';
+        } catch (error) {
+            console.warn('Could not detect system time format, defaulting to 24-hour.', error);
+            return '24';
+        }
     }
 
+    function getEffectiveTimeFormat() {
+        if (timeFormat === 'system') {
+            return systemTimeFormat;
+        }
+        return timeFormat;
+    }
+
+    function applyTimeFormatToPattern(basePattern) {
+        if (!basePattern || typeof basePattern !== 'string') {
+            return basePattern;
+        }
+
+        const effective = getEffectiveTimeFormat();
+
+        // We only tweak patterns that contain a HH:mm time part.
+        // Examples in this file: 'HH:mm' and 'MMM DD, YYYY HH:mm'
+        if (basePattern.includes('HH:mm')) {
+            if (effective === '12') {
+                // Convert time part to 12-hour with AM/PM
+                return basePattern.replace('HH:mm', 'hh:mm A');
+            }
+            // Force 24-hour if someone saved a 12-hour pattern previously
+            return basePattern.replace('hh:mm A', 'HH:mm');
+        }
+
+        // Date-only patterns (e.g. 'dddd, MMMM DD, YYYY') are left untouched
+        return basePattern;
+    }
+
+    function formatTimestamp(timestamp, formatString) {
+        const tz = getSelectedTimezone();
+        const pattern = applyTimeFormatToPattern(formatString);
+        return moment(timestamp).tz(tz).format(pattern);
+    }
+
+    
     function formatDistance(meters) {
         const M_TO_MI = 0.000621371;
         if (distanceUnit === 'mi') {
@@ -1914,7 +1983,7 @@
             }
 
             placeTypesForStyle = locationData.placeTypes || [];
-            const placeId = isIOS ? locationData?.placeID : locationData.placeId;
+            const placeId = isIOS ? (locationData?.placeId || locationData?.placeID) : locationData.placeId;
 
             // Add data attributes for later finding/scrolling
             if (placeId) {
@@ -1929,7 +1998,7 @@
                 <span class="timeline-icon-container" style="border-color: ${placeStyle.color};">${placeStyle.icon}</span>
                 <div class="timeline-item-details">
                     <strong class="nametag">${locationName}</strong><br>
-                    <span class="timeline-item-time">${formatTimestamp(startTimestamp, 'hh:mm A')} - ${formatTimestamp(endTimestamp, 'hh:mm A')}</span>
+                    <span class="timeline-item-time">${formatTimestamp(startTimestamp, 'HH:mm')} - ${formatTimestamp(endTimestamp, 'HH:mm')}</span>
                 </div>
             `;
             timelineItem.style.setProperty('--activity-color', placeStyle.color);
@@ -1946,7 +2015,7 @@
                 <span class="timeline-icon-container" style="border-color: ${activityColor};">${getActivityIcon(activityType)}</span>
                 <div class="timeline-item-details">
                     <strong>${formattedType}</strong><br>
-                    <span class="timeline-item-time">${formatTimestamp(startTimestamp, 'hh:mm A')} - ${formatTimestamp(endTimestamp, 'hh:mm A')}</span>
+                    <span class="timeline-item-time">${formatTimestamp(startTimestamp, 'HH:mm')} - ${formatTimestamp(endTimestamp, 'HH:mm')}</span>
                     <span class="distance">Distance: ${formatDistance(distanceMeters)}</span>
                 </div>
             `;
@@ -2015,18 +2084,24 @@
 
     // Helper to parse "geo:lat,lng" strings
     function parseGeoString(geoStr) {
-        if (typeof geoStr === 'string' && geoStr.startsWith('geo:')) {
-            const parts = geoStr.substring(4).split(',');
-            if (parts.length === 2) {
-                const lat = parseFloat(parts[0]);
-                const lng = parseFloat(parts[1]);
-                if (!isNaN(lat) && !isNaN(lng)) {
-                    return { lat, lng };
-                }
-            }
-        }
-        return null;
-    }
+	  if (typeof geoStr !== 'string') return null;
+
+	  // Case 1: "geo:lat,lng"
+	  if (geoStr.startsWith('geo:')) {
+		const [lat, lng] = geoStr.substring(4).split(',').map(s => parseFloat(s));
+		return (isFinite(lat) && isFinite(lng)) ? { lat, lng } : null;
+	  }
+
+	  // Case 2: "lat, lng" (may include ° symbols or whitespace)
+	  const cleaned = geoStr.replace(/[^\d\.\,\-\+]/g, ''); // remove ° and any non-numeric characters
+	  const parts = cleaned.split(',');
+	  if (parts.length === 2) {
+		const lat = parseFloat(parts[0]);
+		const lng = parseFloat(parts[1]);
+		return (isFinite(lat) && isFinite(lng)) ? { lat, lng } : null;
+	  }
+	  return null;
+	}
 
     // Renders a place visit marker (handles both standard and iOS formats)
     function renderPlaceVisit(itemData, index, sidebarItem = null) {
@@ -2059,7 +2134,7 @@
             } else {
                 locationName = visit.topCandidate?.name || visit.topCandidate?.semanticType;
             }
-            placeId = visit.topCandidate?.placeID;
+            placeId = visit.topCandidate?.placeId || visit.topCandidate?.placeID;
 
             const geoCoords = parseGeoString(visit.topCandidate?.placeLocation);
             if (geoCoords) {
@@ -2163,7 +2238,7 @@
                                <div class="photo-container" data-place-id="basic-${index}">
                                      <div class="photo-placeholder">No photo available</div>
                                </div>
-                               <p style="margin: 5px 0; font-size: 0.85em;">${formatTimestamp(placeVisit.duration.startTimestamp, "MMM DD, YYYY hh:mm A")} - ${formatTimestamp(placeVisit.duration.endTimestamp, "hh:mm A")}</p>
+                               <p style="margin: 5px 0; font-size: 0.85em;">${formatTimestamp(placeVisit.duration.startTimestamp, "MMM DD, YYYY HH:mm")} - ${formatTimestamp(placeVisit.duration.endTimestamp, "HH:mm")}</p>
                          <p style="margin-top: 5px; font-size: 0.85em;"><a href="https://maps.google.com/?q=${lat},${lng}" target="_blank">View on Google Maps</a></p>
                           </div>`;
 
@@ -2393,7 +2468,7 @@
                 <div class="photo-container" data-place-id="${placeId}">
                     ${photoHtml}
                 </div>
-                <p style="margin: 5px 0; font-size: 0.85em;">${formatTimestamp(placeVisit.duration.startTimestamp, "MMM DD, YYYY hh:mm A")} - ${formatTimestamp(placeVisit.duration.endTimestamp, "hh:mm A")}</p>
+                <p style="margin: 5px 0; font-size: 0.85em;">${formatTimestamp(placeVisit.duration.startTimestamp, "MMM DD, YYYY HH:mm")} - ${formatTimestamp(placeVisit.duration.endTimestamp, "HH:mm")}</p>
                 <p style="margin-top: 5px; font-size: 0.85em;">${mapsLink}</p>
             </div>`;
 
@@ -2999,7 +3074,7 @@
                             lat = geo.lat;
                             lng = geo.lng;
                         }
-                        placeId = v?.placeID;
+                        placeId = v?.placeId || v?.placeID;
                         locationName = v?.name || 'Unknown Location';
                         startTimestamp = item.startTime;
                     }
@@ -3110,7 +3185,7 @@
             endTimestamp = pv.duration.endTimestamp;
         } else if (item.visit) {
             const v = item.visit;
-            placeId = v.topCandidate?.placeID;
+            placeId = v.topCandidate?.placeId || v.topCandidate?.placeID;
             locationName = placeDetailsCache[placeId]?.displayName || v.topCandidate?.name || 'Unknown Location';
             visitTimestamp = item.startTime;
             endTimestamp = item.endTime;
@@ -3127,7 +3202,7 @@
                 <strong>${locationName}</strong>
                 <div class="timeline-item-time">${visitDate.format('dddd, MMMM DD, YYYY')}</div>
                 <div class="timeline-item-time" style="font-size: 11px;">
-                    ${formatTimestamp(visitTimestamp, 'hh:mm A')} - ${formatTimestamp(endTimestamp, 'hh:mm A')}
+                    ${formatTimestamp(visitTimestamp, 'HH:mm')} - ${formatTimestamp(endTimestamp, 'HH:mm')}
                 </div>
             </div>
         `;
@@ -3344,7 +3419,7 @@
                             visitData = item.visit;
                             visitTimestamp = item.startTime;
                             visitName = visitData.topCandidate?.name;
-                            visitPlaceId = visitData.topCandidate?.placeID;
+                            visitPlaceId = visitData.topCandidate?.placeId || visitData.topCandidate?.placeID;
                         }
 
                         if (visitData) {
@@ -3397,7 +3472,7 @@
             // Create a list of times for that day
             const timesString = visitsOnDate
                 .sort((a,b) => new Date(a.date) - new Date(b.date)) // Sort times chronologically
-                .map(v => moment(v.date).format('hh:mm A, dddd'))
+                .map(v => moment(v.date).format('HH:mm, dddd'))
                 .join(', ');
 
             resultItem.innerHTML = `
@@ -4083,6 +4158,7 @@
             document.getElementById('summaryBtn'),
             document.getElementById('mapBtn'),
             document.getElementById('kmlBtn'),
+			document.getElementById('exportStopsBtn'),
             document.getElementById('reloadBtn'),
             document.getElementById('searchBtn')
         ];
@@ -4828,6 +4904,40 @@
         });
     }
 
+    // New: Time format selector
+    function initTimeFormatSelector() {
+        const select = document.getElementById('time-format-select');
+        if (!select) {
+            console.warn('Time format select element not found.');
+            return;
+        }
+
+        // Show detected system format in the "System Default" option
+        const systemOption = select.querySelector('option[value="system"]');
+        if (systemOption) {
+            const label =
+                systemTimeFormat === '12'
+                    ? 'System Default (12-hour)'
+                    : 'System Default (24-hour)';
+            systemOption.textContent = label;
+        }
+
+        // Apply loaded or default setting
+        select.value = timeFormat;
+
+        select.addEventListener('change', async (e) => {
+            timeFormat = e.target.value;
+            await saveSetting('timeFormat', timeFormat);
+            console.log(`Time format changed and saved: ${timeFormat}`);
+
+            if (uiEnabled) {
+                // Re-render using the new format
+                displayMinMaxDates();
+                document.getElementById('goBtn').click();
+            }
+        });
+    }
+
     function initDistanceUnitSelector() {
         const select = document.getElementById('distance-unit-select');
         // Apply the loaded or default setting to the UI
@@ -4838,20 +4948,12 @@
             await saveSetting('distanceUnit', distanceUnit);
             console.log(`Distance unit changed and saved: ${distanceUnit}`);
             if (uiEnabled) {
+                displayMinMaxDates();
                 document.getElementById('goBtn').click();
-                if (summaryViewVisible) {
-                    displaySelectedDatesSummary(
-                        new Date(document.getElementById('startDatePicker').value),
-                        new Date(document.getElementById('endDatePicker').value)
-                    );
-                    displayYearSummary();
-                    if (selectedSummaryYear !== null) {
-                        displayMonthSummary(selectedSummaryYear);
-                    }
-                }
             }
         });
     }
+
 
     // --- Min/Max Date Display ---
     function displayMinMaxDates() {
@@ -5081,7 +5183,111 @@
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(a.href);
-    }
+	}
+	
+	
+	// Same naming logic as the KML export: Home/Work → cache.displayName → file name → coordinate/fallback
+
+	function resolvePlaceNameFromVisitObject(obj) {
+	  const isIOS = !!obj.visit;
+	  const loc = isIOS ? obj.visit?.topCandidate : obj.placeVisit?.location;
+	  if (!loc) return 'Unknown Location';
+
+	  const sem = (loc.semanticType || '').toUpperCase();
+	  const rawName = loc.name || '';
+	  if (sem === 'TYPE_HOME' || sem === 'HOME' || rawName.toLowerCase() === 'home') return 'Home';
+	  if (sem === 'TYPE_WORK' || sem === 'WORK' || rawName.toLowerCase() === 'work') return 'Work';
+
+	  const pid = loc.placeId || loc.placeID;
+	  if (pid && placeDetailsCache && placeDetailsCache[pid] && placeDetailsCache[pid].displayName) {
+		return placeDetailsCache[pid].displayName;
+	  }
+
+	  if (rawName) return rawName;
+
+	  if (!isIOS && obj.placeVisit?.location?.latitudeE7 && obj.placeVisit?.location?.longitudeE7) {
+		const lat = (obj.placeVisit.location.latitudeE7/1e7).toFixed(6);
+		const lng = (obj.placeVisit.location.longitudeE7/1e7).toFixed(6);
+		return `${lat},${lng}`;
+	  }
+
+	  // 🔧 Robust iOS fallback: handle placeLocation as STRING or OBJECT { latLng: "…" }
+
+	  if (isIOS) {
+		let ll = obj.visit?.topCandidate?.placeLocation;
+		if (ll && typeof ll === 'object' && ll.latLng) {
+		  ll = ll.latLng; // extract the string value
+		}
+		ll = String(ll || '');
+		const clean = ll.replace(/[^\d\.\,\-\s,]/g,'').trim();
+		const [latStr, lonStr] = clean.split(',').map(s=>s.trim());
+		const lat = parseFloat(latStr);
+		const lon = parseFloat(lonStr);
+		if (isFinite(lat) && isFinite(lon)) return `${lat.toFixed(6)},${lon.toFixed(6)}`;
+	  }
+
+	  return 'Unknown Location';
+	}
+
+
+	
+	// Export to CSV
+	function exportStopsToCSV() {
+	  if (!uiEnabled) return;
+
+	  const startDateStr = document.getElementById('startDatePicker').value;
+	  const endDateStr   = document.getElementById('endDatePicker').value;
+
+	  const items = getFilteredDataForRange(startDateStr, endDateStr);
+	  if (!items || items.length === 0) {
+		alert('No data available in the selected range to export.');
+		return;
+	  }
+
+	  const toISODate = d => {
+		const y = d.getFullYear();
+		const m = String(d.getMonth()+1).padStart(2,'0');
+		const day = String(d.getDate()).padStart(2,'0');
+		return `${y}-${m}-${day}`;
+	  };
+	  const toHHMM = d => d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', hour12:false});
+	  const csvEscape = s => `"${String(s ?? '').replace(/"/g,'""')}"`;
+
+	  const rows = [];
+	  for (const it of items) {
+		// We only export stops (placeVisit/visit). Segments are ignored.
+		const isIOS = !!it.visit;
+		const hasClassic = it.placeVisit && it.placeVisit.location && it.placeVisit.duration;
+		const hasIOS = isIOS && it.visit.topCandidate && it.startTime && it.endTime;
+		if (!hasClassic && !hasIOS) continue;
+
+		const start = new Date(hasClassic ? it.placeVisit.duration.startTimestamp : it.startTime);
+		const end   = new Date(hasClassic ? it.placeVisit.duration.endTimestamp   : it.endTime);
+
+		// 🔁 Samma namngivning som KML
+		const name = resolvePlaceNameFromVisitObject(it);
+
+		rows.push([toISODate(start), toHHMM(start), toHHMM(end), csvEscape(name)].join(','));
+	  }
+
+	  if (rows.length === 0) {
+		alert('No stops found in the selected range.');
+		return;
+	  }
+
+	  let csv = 'Date,Arrival,Departure,Stop\n' + rows.join('\n') + '\n';
+
+	  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+	  const a = document.createElement('a');
+	  a.href = URL.createObjectURL(blob);
+	  a.download = `stops_${startDateStr}_to_${endDateStr}.csv`;
+	  document.body.appendChild(a);
+	  a.click();
+	  document.body.removeChild(a);
+	  URL.revokeObjectURL(a.href);
+	}
+
+		
 
 
     async function initializeApp() {
@@ -5098,6 +5304,7 @@
             return; // Stop further execution
         }
 
+        
         try {
             // Load stored settings from IndexedDB first
             const storedTimezone = await getSetting('displayTimezone');
@@ -5105,10 +5312,17 @@
                 displayTimezone = storedTimezone;
                 console.log(`Loaded timezone setting from DB: ${displayTimezone}`);
             }
+
             const storedUnit = await getSetting('distanceUnit');
             if (storedUnit) {
                 distanceUnit = storedUnit;
                 console.log(`Loaded distance unit setting from DB: ${distanceUnit}`);
+            }
+
+            const storedTimeFormat = await getSetting('timeFormat');
+            if (storedTimeFormat) {
+                timeFormat = storedTimeFormat;
+                console.log(`Loaded time format setting from DB: ${timeFormat}`);
             }
 
             // Initialize the map and all UI components
@@ -5122,10 +5336,12 @@
             initSearch();
             initCurrentLocationButton();
             populateTimezoneSelector();
+            initTimeFormatSelector();
             initDistanceUnitSelector();
             setUIEnabled(false);
             showSidebarTab('date');
             updateApiCallDisplay();
+ 
 
             // --- Attach event listeners ---
             document.getElementById('calendarBtn').addEventListener('click', () => showSidebarTab('date'));
@@ -5189,6 +5405,14 @@
             kmlBtn.addEventListener('click', () => {
                 exportToKML()
             });
+			// stops export button
+			const exportStopsBtn = document.getElementById('exportStopsBtn');
+			if (exportStopsBtn) {
+			  exportStopsBtn.addEventListener('click', () => {
+				exportStopsToCSV();
+			  });
+			}
+
 
         } catch (error) {
             console.error("Error during initialization:", error);
